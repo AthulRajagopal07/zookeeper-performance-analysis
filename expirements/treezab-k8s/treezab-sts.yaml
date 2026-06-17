@@ -1,0 +1,116 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: treezab-zookeeper
+  namespace: treezab
+spec:
+  serviceName: treezab-zookeeper
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: treezab-zookeeper
+  template:
+    metadata:
+      labels:
+        app: treezab-zookeeper
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchExpressions:
+                  - key: app
+                    operator: In
+                    values: ["treezab-zookeeper"]
+              topologyKey: kubernetes.io/hostname
+
+      terminationGracePeriodSeconds: 120
+
+      initContainers:
+        - name: set-myid
+          image: busybox
+          command:
+            - sh
+            - -c
+            - |
+              set -eux
+              id="$(( $(hostname | awk -F'-' '{print $NF}') + 1 ))"
+              mkdir -p /app/data
+              echo "$id" > /app/data/myid
+              # Avoid UID/GID mismatches between init and runtime (test-friendly)
+              chmod -R 0777 /app/data
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+
+      containers:
+        - name: treezab-zookeeper
+          image: athul07/treezab-zookeeper:42101ee432b1fc1c69dbaf00fa8119c653c0a0c8
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - containerPort: 2181
+              name: client
+            - containerPort: 2888
+              name: quorum
+            - containerPort: 3888
+              name: election
+
+          env:
+            - name: JAVA_TOOL_OPTIONS
+              value: "-Xms512m -Xmx768m -XX:+ExitOnOutOfMemoryError"
+
+          startupProbe:
+            tcpSocket:
+              port: 2181
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 24
+
+          readinessProbe:
+            tcpSocket:
+              port: 2181
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 6
+
+          livenessProbe:
+            tcpSocket:
+              port: 2181
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 6
+
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+
+          volumeMounts:
+            - name: config
+              mountPath: /app/conf/zoo.cfg
+              subPath: zoo.cfg
+            - name: data
+              mountPath: /app/data
+
+      volumes:
+        - name: config
+          configMap:
+            name: treezab-zoo-cfg
+
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi
+
